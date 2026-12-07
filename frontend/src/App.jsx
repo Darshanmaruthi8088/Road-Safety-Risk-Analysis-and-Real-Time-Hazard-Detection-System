@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import "./App.css";
 import RiskMap from "./RiskMap";
+import SeveritySummary from "./SeveritySummary";
 import { API_BASE_URL } from "./api";
+import { DEFAULT_FILTERS, hasActiveFilters, initialSelection, selectionReducer } from "./severitySelection";
 
 const safePercentage = (value, total) => {
   const numerator = Number(value);
@@ -11,23 +13,19 @@ const safePercentage = (value, total) => {
 };
 
 function App() {
-  const [latitude, setLatitude] = useState("");
-  const [longitude, setLongitude] = useState("");
-
-  const [riskData, setRiskData] = useState(null);
+  const [selection, dispatchSelection] = useReducer(selectionReducer, initialSelection);
+  const actionId = useRef(0);
+  const locationController = useRef(null);
   const [statistics, setStatistics] = useState(null);
   const [analysis, setAnalysis] = useState(null);
+  const [mapScale, setMapScale] = useState(null);
 
-  const [loading, setLoading] = useState(false);
   const [statsLoading, setStatsLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [dashboardError, setDashboardError] = useState("");
+  const loading = selection.source === "location" && selection.status === "loading";
+  const error = selection.error || dashboardError;
 
-  const [filters, setFilters] = useState({
-    city: "All",
-    severity: "All",
-    weather: "All",
-    time_period: "All",
-  });
+  const [filters, setFilters] = useState({ ...DEFAULT_FILTERS });
   const [filterOptions, setFilterOptions] = useState({
     cities: [],
     severities: [],
@@ -37,13 +35,13 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
+    const requestId = actionId.current;
     const params = new URLSearchParams();
 
     Object.entries(filters).forEach(([key, value]) => {
       if (value && value !== "All") params.set(key, value);
     });
 
-    setStatsLoading(true);
     fetch(`${API_BASE_URL}/filtered-dashboard?${params.toString()}`, {
       signal: controller.signal,
     })
@@ -52,16 +50,22 @@ function App() {
         return response.json();
       })
       .then((data) => {
+        if (controller.signal.aborted) return;
         setStatistics(data.statistics);
         setAnalysis(data.analysis);
+        setMapScale(data.map_scale);
         setFilterOptions(data.filter_options);
-        setError("");
+        setDashboardError("");
+        dispatchSelection({ type: "resolved", requestId, source: "filters", data: data.statistics });
       })
       .catch((err) => {
-        if (err.name !== "AbortError") {
-          setError(
-            "Could not load filtered dashboard data. Check that the FastAPI filters router is registered and the backend is running."
-          );
+        if (err.name !== "AbortError" && !controller.signal.aborted) {
+          setStatistics(null);
+          setAnalysis(null);
+          setMapScale(null);
+          const message = "Could not load filtered dashboard data. Check that the backend is running.";
+          setDashboardError(message);
+          dispatchSelection({ type: "failed", requestId, source: "filters", error: message });
         }
       })
       .finally(() => {
@@ -71,35 +75,64 @@ function App() {
     return () => controller.abort();
   }, [filters]);
 
+  useEffect(() => () => locationController.current?.abort(), []);
+
+  const beginSelection = (source) => {
+    const requestId = ++actionId.current;
+    locationController.current?.abort();
+    dispatchSelection({ type: "start", requestId, source });
+    setDashboardError("");
+    return requestId;
+  };
+
   const updateFilter = (name, value) => {
-    setFilters((current) => ({ ...current, [name]: value }));
+    const nextFilters = { ...filters, [name]: value };
+    beginSelection(hasActiveFilters(nextFilters) ? "filters" : "idle");
+    setStatsLoading(true);
+    setFilters(nextFilters);
   };
 
   const resetFilters = () => {
-    setFilters({ city: "All", severity: "All", weather: "All", time_period: "All" });
+    beginSelection("idle");
+    setStatsLoading(true);
+    setFilters({ ...DEFAULT_FILTERS });
   };
 
   const detectLocation = () => {
-    setError("");
+    const requestId = beginSelection("location");
+    const controller = new AbortController();
+    locationController.current = controller;
+    const isCurrentAction = () => actionId.current === requestId && !controller.signal.aborted;
+    const fail = (message) => {
+      if (isCurrentAction()) {
+        dispatchSelection({ type: "failed", requestId, source: "location", error: message });
+      }
+    };
+
+    // A location lookup replaces the filtered selection, including map bounds.
+    setStatsLoading(true);
+    setFilters({ ...DEFAULT_FILTERS });
 
     if (!navigator.geolocation) {
-      setError("Geolocation is not supported by this browser.");
+      fail("Geolocation is not supported by this browser.");
       return;
     }
 
-    setLoading(true);
-
     navigator.geolocation.getCurrentPosition(
       async (position) => {
+        if (!isCurrentAction()) return;
         const lat = position.coords.latitude;
         const lon = position.coords.longitude;
 
-        setLatitude(lat);
-        setLongitude(lon);
+        dispatchSelection({
+          type: "location-found", requestId, source: "location",
+          location: { latitude: lat, longitude: lon },
+        });
 
         try {
           const response = await fetch(
-            `${API_BASE_URL}/risk?latitude=${lat}&longitude=${lon}`
+            `${API_BASE_URL}/risk?latitude=${lat}&longitude=${lon}`,
+            { signal: controller.signal }
           );
 
           if (!response.ok) {
@@ -107,32 +140,28 @@ function App() {
           }
 
           const data = await response.json();
-
-          setRiskData(data);
+          if (!isCurrentAction()) return;
+          if (data.status !== "success" || !Number.isFinite(data.risk_score)) {
+            throw new Error("No geographic hotspot data found.");
+          }
+          dispatchSelection({ type: "resolved", requestId, source: "location", data });
         } catch (err) {
-          setError(
-            "Could not connect to the RoadSafe backend. Make sure FastAPI is running."
-          );
-        } finally {
-          setLoading(false);
+          if (err.name !== "AbortError") {
+            fail("Could not load the location severity index. Check the backend and try Detect My Location again.");
+          }
         }
       },
-      () => {
-        setLoading(false);
-
-        setError(
-          "Location permission was denied. Please allow location access."
-        );
-      }
+      (err) => fail(err.code === 1
+        ? "Location permission was denied. Please allow location access."
+        : err.code === 3
+          ? "Location detection timed out. Try Detect My Location again."
+          : "Your location is unavailable. Check location services and try again."),
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
     );
   };
 
-  const userLocation = riskData
-    ? {
-        latitude: Number(latitude),
-        longitude: Number(longitude),
-      }
-    : null;
+  const userLocation = selection.source === "location" ? selection.location : null;
+  const mapThresholds = mapScale?.thresholds;
 
   return (
     <div className="app">
@@ -204,7 +233,7 @@ function App() {
           <div className="filter-heading">
             <div>
               <h3>Filter Accident Records</h3>
-              <p>Choose one or more conditions to update the statistics and charts.</p>
+              <p>Choose one or more conditions to update the statistics, severity index, map and charts.</p>
             </div>
             <button className="reset-filters-btn" type="button" onClick={resetFilters}>
               Reset filters
@@ -326,19 +355,19 @@ function App() {
           <div className="stat-card">
 
             <span>
-              Critical Zones
+              Critical Map Cells
             </span>
 
             <strong>
 
               {statsLoading
                 ? "..."
-                : statistics?.risk_levels?.critical}
+                : statistics?.map_levels?.critical}
 
             </strong>
 
             <small>
-              Highest severity-index band
+              Highest map color band
             </small>
 
           </div>
@@ -346,7 +375,7 @@ function App() {
         </section>
 
 
-        {/* ================= MAP + CURRENT RISK ================= */}
+        {/* ================= MAP + FILTERED SEVERITY ================= */}
 
         <section className="content-grid">
 
@@ -362,7 +391,7 @@ function App() {
                 </h3>
 
                 <p>
-                  Recorded accidents grouped by location and severity
+                  Historical cells colored by relative severity across the dataset
                 </p>
 
               </div>
@@ -388,26 +417,36 @@ function App() {
             </div>
 
 
+            <div className="map-scale-note">
+              {mapScale?.method === "relative_quartiles"
+                ? `Relative severity bands compare all ${mapScale.reference_zone_count} historical cells. The reference stays fixed when filters change.`
+                : mapScale ? "Map colors use fixed severity-index bands." : "Loading map color scale..."}
+            </div>
+
             <div className="legend">
 
               <span>
                 <i className="low"></i>
                 Low
+                {mapThresholds && <small>&lt; {mapThresholds[0].toFixed(4)}</small>}
               </span>
 
               <span>
                 <i className="moderate"></i>
                 Moderate
+                {mapThresholds && <small>{mapThresholds[0].toFixed(4)}–&lt;{mapThresholds[1].toFixed(4)}</small>}
               </span>
 
               <span>
                 <i className="high"></i>
                 High
+                {mapThresholds && <small>{mapThresholds[1].toFixed(4)}–&lt;{mapThresholds[2].toFixed(4)}</small>}
               </span>
 
               <span>
                 <i className="critical-color"></i>
                 Critical
+                {mapThresholds && <small>≥ {mapThresholds[2].toFixed(4)}</small>}
               </span>
 
             </div>
@@ -415,122 +454,11 @@ function App() {
           </div>
 
 
-          <div className="panel">
-
-            <div className="panel-header">
-
-              <div>
-
-                <h3>
-                  Nearest Hotspot Summary
-                </h3>
-
-                <p>
-                  Closest recorded coordinate cell
-                </p>
-
-              </div>
-
-            </div>
-
-
-            {riskData ? (
-
-              <div className="risk-display">
-
-                <div className="risk-circle">
-
-                  <strong>
-                    {riskData.risk_score}
-                  </strong>
-
-                  <span>
-                    Severity Index
-                  </span>
-
-                </div>
-
-
-                <h2>
-                  {riskData.risk_level} Severity Index
-                </h2>
-
-
-                <p>
-                  Severity-weighted summary for the nearest recorded accident cell.
-                </p>
-
-
-                <div className="location-details">
-
-                  <p>
-                    Latitude:{" "}
-                    {Number(latitude).toFixed(6)}
-                  </p>
-
-                  <p>
-                    Longitude:{" "}
-                    {Number(longitude).toFixed(6)}
-                  </p>
-
-                  <p>
-                    Nearby accidents:{" "}
-                    {riskData.accident_count}
-                  </p>
-
-                  <p>
-                    Distance to zone:{" "}
-                    {riskData.distance_to_zone_km} km
-                  </p>
-
-                </div>
-
-              </div>
-
-            ) : (
-
-              <div className="risk-display">
-
-                <div className="risk-circle">
-
-                  <strong>
-                    --
-                  </strong>
-
-                  <span>
-                    Severity Index
-                  </span>
-
-                </div>
-
-
-                <h2>
-                  Location not detected
-                </h2>
-
-
-                <p>
-                  Allow location access to view the nearest recorded accident cell.
-                </p>
-
-
-                <button
-                  className="primary-btn"
-                  onClick={detectLocation}
-                  disabled={loading}
-                >
-
-                  {loading
-                    ? "Detecting..."
-                    : "Detect Location"}
-
-                </button>
-
-              </div>
-
-            )}
-
-          </div>
+          <SeveritySummary
+            selection={selection}
+            filters={filters}
+            onDetectLocation={detectLocation}
+          />
 
         </section>
 
@@ -670,11 +598,11 @@ function App() {
               <div>
 
                 <h3>
-                  Severity Hotspot Summary
+                  Map Severity Summary
                 </h3>
 
                 <p>
-                  Approximate 0.1-degree cells by severity mix
+                  Cell counts use the same color bands as the map legend
                 </p>
 
               </div>
@@ -696,7 +624,7 @@ function App() {
                   </span>
 
                   <strong>
-                    {statistics.risk_levels.low}
+                    {statsLoading ? "..." : statistics.map_levels?.low}
                   </strong>
 
                 </div>
@@ -711,7 +639,7 @@ function App() {
                   </span>
 
                   <strong>
-                    {statistics.risk_levels.moderate}
+                    {statsLoading ? "..." : statistics.map_levels?.moderate}
                   </strong>
 
                 </div>
@@ -726,7 +654,7 @@ function App() {
                   </span>
 
                   <strong>
-                    {statistics.risk_levels.high}
+                    {statsLoading ? "..." : statistics.map_levels?.high}
                   </strong>
 
                 </div>
@@ -741,7 +669,7 @@ function App() {
                   </span>
 
                   <strong>
-                    {statistics.risk_levels.critical}
+                    {statsLoading ? "..." : statistics.map_levels?.critical}
                   </strong>
 
                 </div>

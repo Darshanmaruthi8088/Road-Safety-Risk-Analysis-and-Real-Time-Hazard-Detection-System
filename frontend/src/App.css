@@ -263,6 +263,18 @@ button {
   border-radius: 50%;
 }
 
+.legend small {
+  color: #7a8495;
+  font-size: 11px;
+}
+
+.map-scale-note {
+  margin-top: 15px;
+  color: #697386;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .low {
   background: #22c55e;
 }
@@ -306,6 +318,7 @@ button {
 }
 
 .risk-display h2 {
+  color: #172033;
   margin-bottom: 10px;
 }
 
@@ -314,6 +327,40 @@ button {
   font-size: 14px;
   line-height: 1.6;
   margin-bottom: 20px;
+}
+
+.filtered-severity {
+  padding: 10px 0 20px;
+}
+
+.filtered-severity .severity-method {
+  margin-bottom: 0;
+  font-size: 12px;
+}
+
+.filtered-severity .severity-city {
+  margin-top: -8px;
+  margin-bottom: 16px;
+  color: #172033;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.nearest-hotspot-summary {
+  border-top: 1px solid #e5e9f0;
+  padding-top: 20px;
+}
+
+.nearest-hotspot-summary h4 {
+  margin-bottom: 8px;
+  font-size: 15px;
+}
+
+.nearest-hotspot-summary > p {
+  color: #7a8495;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 14px;
 }
 
 .bar-chart {

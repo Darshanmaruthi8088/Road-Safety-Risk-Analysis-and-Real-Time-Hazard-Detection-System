@@ -2,113 +2,115 @@
 
 ## Project in one sentence
 
-RoadSafe is a road-safety analysis prototype that turns historical accident records into charts and map-based hotspot summaries, with a separate machine-learning model that classifies the severity of an accident record as minor, major, or fatal.
+RoadSafe is a road-accident analysis prototype that explores a selected dataset, displays historical patterns and approximate severity hotspots in a web dashboard, and separately trains a model to classify the severity of an accident record.
 
-## Why we built it
+## Dataset and preparation
 
-Accident data has location, time, road, weather, and severity information. Looking at these records together can help people see where accidents have been recorded, how the records vary by time or conditions, and which geographic areas have higher historical scores. RoadSafe presents those patterns in one dashboard.
+The dashboard, EDA, and severity-model workflow use `Data/indian_roads_project_selected.csv`.
 
-It is an analysis and awareness tool. It does not predict whether a new accident will happen, provide live traffic risk, or send emergency alerts.
+- **20,000 records and 11 columns:** `date`, `city`, `latitude`, `longitude`, `hour`, `road_type`, `weather`, `traffic_density`, `cause`, `casualties`, and `accident_severity`.
+- Dates run from **January 1, 2022 to April 15, 2025**. The 2025 annual count is partial.
+- The selected-file quality audit found **no missing values, duplicate rows, invalid dates, invalid hours, invalid coordinates, invalid casualty values, or invalid severity labels**. The selected file has no accident ID, so duplicate IDs cannot be checked.
+- Severity distribution: **11,025 minor (55.12%)**, **5,988 major (29.94%)**, and **2,987 fatal (14.94%)**.
+- The file contains city and coordinate fields, so geographic and city-level analysis remains possible. It contains 8 cities and 34,529 total recorded casualties.
 
-## Dataset
+The original data source and the rules used to assign severity labels are not documented in the repository. Present these as patterns in the supplied dataset, not as verified national accident statistics.
 
-The main data file used by the dashboard and severity-model workflow is `Data/indian_roads_cleaned.csv`.
-
-- It has **20,000 records and 24 columns**.
-- Its recorded dates run from **January 1, 2022 to April 15, 2025**.
-- Fields include location (city, state, latitude, longitude), date and time, road type, lanes, traffic signals, weather, visibility, traffic density, temperature, accident cause, vehicles involved, casualties, severity, and risk score.
-- The severity labels are **minor, major, and fatal**. In this file there are 11,025 minor records (55.1%), 5,988 major records (29.9%), and 2,987 fatal records (14.9%). This imbalance matters when judging the model.
-- The checked-in cleaned file has no missing cells, duplicate rows, or duplicate accident IDs. The cleaning script also fills missing festival values, parses date/time, and checks ranges and consistency for fields such as coordinates, hour, and weekend flags.
-
-The repository also contains a second accident dataset used by some exploratory-analysis and cleaning scripts. The dashboard and the severity-model workflow described below use `indian_roads_cleaned.csv`. The repository does not document the original publisher or collection method for the data, so we should describe the results as findings from the supplied dataset rather than verified national accident statistics.
-
-## How the project works
+## Project workflow
 
 ```text
-Accident CSV
-    ↓
-Cleaning and validation
-    ↓
-Exploratory analysis ──→ charts and historical patterns
-    ↓
-Coordinate grouping ───→ risk-zone map and location lookup
-    ↓
-Separate ML workflow ──→ minor / major / fatal classification
-    ↓
-FastAPI backend + React dashboard
+Selected CSV
+    -> quality audit and exploratory analysis
+    -> charts and summary tables
+    -> FastAPI filtered summaries and coordinate hotspots
+    -> React dashboard with a Leaflet map
+
+Selected CSV -> separate chronological severity-model training and evaluation
 ```
 
-### 1. Cleaning and exploratory analysis
+## Exploratory analysis
 
-Python and pandas are used to inspect columns, fill the missing festival category, parse dates and times, and check data ranges and consistency. The EDA scripts compare accident counts by severity, cause, road type, weather, traffic density, visibility, time of day, city, and geographic location. These comparisons describe associations in the records; they do not prove that a particular condition caused an accident.
+The EDA workflow creates 14 charts and summary tables. It examines severity, annual and monthly records, city, cause, road type, weather, traffic density, time of day, casualties, and approximate geographic groupings. These are descriptive comparisons; they do not prove that a factor caused an accident.
 
-### 2. Geographic risk zones
+City record counts are not exposure-adjusted risk rates. The dataset does not include population, traffic volume, or road length, which would be needed for that comparison. The 2025 totals cover only part of the year.
 
-The hotspot-generation script rounds latitude and longitude to one decimal place and groups records into approximate geographic cells. For each cell, it calculates an accident-frequency score and a severity-weighted score. Severity weights are minor = 1, major = 2, and fatal = 3. Each score is scaled from 0 to 100 across the cells, then combined equally:
+## Dashboard and hotspot method
 
-**Risk score = 50% frequency score + 50% severity score**
+FastAPI reads the selected CSV and supplies the dashboard's filtered summaries, hotspot map, and nearest-hotspot lookup. The frontend filters by city, severity, weather, and time of day.
 
-The script labels scores up to 25 as Low, up to 50 as Moderate, up to 75 as High, and above 75 as Critical. This is a relative score based on the dataset and the chosen formula, not a probability that an accident will occur.
+The main severity index starts at **0.000** as an unselected placeholder. Selecting any filter calculates the index for the matching records. Detect My Location clears the filters, zooms to the detected coordinates on every click, and shows the index of the nearest recorded cell. The city name appears directly below the score: the selected city for filters, All cities for filters spanning cities, or the nearest recorded cell's city for a location lookup. The most recent action determines the displayed summary; older responses cannot replace it. Resetting filters or clearing the last active filter returns the index to 0.000. Empty filtered results and lookup failures are labelled separately rather than presented as measured zero severity.
 
-The dashboard can filter accident records by city, severity, weather, and time of day. Its filterable map groups the matching records by rounded coordinates and averages their existing `risk_score` values. The separate location lookup uses the precomputed risk-zone file and returns the nearest cell to the user's browser location, including its score, level, accident count, and distance. Both views summarize historical data.
+For the dashboard map, the backend groups coordinates into approximate **0.1-degree cells**. It weights severity as minor = 1, major = 2, and fatal = 3, then normalizes each cell's average severity weight to an index from 0 to 1:
 
-### 3. Machine-learning severity classification
+| Severity index | Fixed summary label |
+|---|---|
+| Below 0.4 | Low |
+| 0.4 to below 0.6 | Moderate |
+| 0.6 to below 0.8 | High |
+| 0.8 or above | Critical |
 
-This is a **supervised classification** task: the model learns from accident records that already have a severity label, then chooses one of three labels for another record. The input is not “will an accident happen?”
+The map colors use a separate **relative severity scale** to show differences between historical cells. The 25th, 50th, and 75th percentiles of all 166 unfiltered cell indices define the color bands. In the current dataset, these boundaries are 0.5190, 0.5325, and 0.5490: green (Low) is below 0.5190; yellow (Moderate) runs from 0.5190 to below 0.5325; orange (High) runs from 0.5325 to below 0.5490; red (Critical) is 0.5490 or above. Boundary values enter the higher band. Ties can make the four groups different sizes.
 
-The model uses 11 context fields: road type, weather, visibility, traffic density, festival, number of lanes, traffic-signal flag, temperature, hour, weekend flag, and peak-hour flag. Date is used to split records chronologically, not as a predictor. The model excludes severity itself (the answer), and also excludes fields such as casualties, risk score, cause, vehicles involved, and location to reduce the chance of using information that may be known only after the event or of memorizing locations.
+The reference scale stays fixed when city, severity, weather, or time filters change. Marker popups show both the relative map band and the fixed index band. The map summary and Critical Map Cells count follow the map colors; the city severity summary and detected-location summary retain their fixed index labels. A red map cell means higher severity relative to this dataset, not a validated critical danger threshold. The numeric severity indices and accident records are unchanged. If a dataset cannot provide three distinct quartile boundaries, the map falls back to the fixed summary bands.
 
-Categorical fields are one-hot encoded; missing numeric values are handled with the median and missing categories with the most common value. Logistic Regression, Decision Tree, and Random Forest were compared. The selected model is a class-weighted Random Forest, an ensemble of decision trees that combines their votes. It was selected by **macro-F1** on 2024 validation data. Macro-F1 gives each severity class equal importance, which is helpful when minor records are the majority.
+The index describes the severity mix of recorded accidents in each cell. The map also shows the number of records, severity counts, and casualties. It is **not exposure-adjusted risk**, a probability of a future accident, or live traffic information. The location lookup returns the nearest recorded coordinate cell and its distance; it does not predict danger at the user's precise location.
 
-The time-based split is:
+## Severity-model workflow
 
-- **Training:** 2022–2023, 12,205 records
-- **Validation/model selection:** 2024, 6,061 records
-- **Held-out evaluation:** January–April 2025, 1,734 records
+This is a supervised classification task: the model predicts a severity label for a record that already represents an accident. It does not predict whether an accident will occur.
 
-The 2025 records were kept out of model fitting and model selection, then used once for the final evaluation.
+- **Predictors:** `road_type`, `weather`, `traffic_density`, and `hour`.
+- **Target:** `accident_severity` (`minor`, `major`, or `fatal`).
+- `date` is used only to split records chronologically. `cause` and `casualties` are excluded because they describe the accident outcome.
+- Categorical predictors are one-hot encoded; `hour` is scaled. The preprocessing is fit only on training records.
+- Logistic Regression, Decision Tree, and Random Forest candidates were compared. Random Forest was selected by macro-F1 on the 2024 validation period.
+
+| Split | Dates | Records |
+|---|---|---:|
+| Training | 2022-2023 | 12,205 |
+| Validation and model selection | 2024 | 6,061 |
+| Held-out evaluation | January-April 2025 | 1,734 |
+
+The 2025 holdout was not used for training or model selection.
+
+### Held-out results
+
+| Model | Accuracy | Macro-F1 |
+|---|---:|---:|
+| Selected Random Forest | 35.76% | 32.99% |
+| Majority-class baseline (always predicts minor) | 56.69% | 24.12% |
+
+Fatal-class performance for the Random Forest was **16.39% precision, 33.59% recall, and 22.03% F1** across 262 actual fatal records. It correctly identified 88 of those 262 fatal cases. The model's macro-F1 is higher than the baseline's, but its accuracy is lower, and its fatal predictions are weak. Describe it as an experimental classifier, not a reliable safety decision system.
+
+The trained pipeline is saved at `ML/model_artifacts/severity_pipeline.joblib`. The current website uses the backend for historical summaries and hotspot calculations; it does **not** call the trained classifier to predict new records.
 
 ## Implementation
 
-- **Data and ML:** Python, pandas, and scikit-learn.
-- **Backend:** FastAPI reads the CSV files and provides endpoints for filtered summaries, risk zones, statistics, and nearest-zone lookup. The nearest-zone calculation uses geographic distance from the user's coordinates to each precomputed cell.
-- **Frontend:** React presents the dashboard and filters. Leaflet displays the map with OpenStreetMap tiles. If the user allows browser location access, the page requests the nearby historical risk zone.
-- **Model output:** The trained preprocessing-and-classification pipeline is saved as a joblib artifact under `ML/model_artifacts/`.
-
-The current web dashboard displays historical summaries and risk zones. The saved Random Forest is trained and evaluated in the separate ML workflow; the frontend/backend code does not currently call it to classify a new record.
-
-## Results and what they mean
-
-On the 1,734-record 2025 holdout, the selected Random Forest achieved **44.3% accuracy** and **34.7% macro-F1**. A simple baseline that always predicts the majority class, minor, achieved **56.7% accuracy** but only **24.1% macro-F1**. So the forest is better at balancing performance across the three classes, while the baseline gets more records right overall by always choosing the most common label.
-
-Fatal-class recall for the Random Forest was about **14.9%** on this holdout, which is weak. The model should therefore be presented as an experimental classifier, not as a reliable safety decision system. These scores describe this particular supplied CSV and short test period; they do not establish real-world performance.
-
-## Important points to say accurately
-
-- The map shows **historical, dataset-derived risk**, not live or future accident risk.
-- The ML model classifies severity **given an accident record**; it does not predict accident occurrence.
-- The severity model is separate from the current dashboard and is not yet used by the web interface.
-- The data source and the rules used to assign the severity labels are not documented in the repository.
-- The score and model results depend on the supplied data, grouping choices, and evaluation period.
+- **Data analysis and model:** Python, pandas, scikit-learn.
+- **Backend:** FastAPI reads `indian_roads_project_selected.csv` and provides filtered dashboard, hotspot, and nearest-cell endpoints.
+- **Frontend:** React and Vite provide the dashboard; Leaflet displays the map with OpenStreetMap tiles.
+- **Model artifact:** joblib stores the fitted preprocessing and classification pipeline.
 
 ## Short presentation script
 
-“Our project is RoadSafe, a road-accident analysis dashboard. We start with a cleaned dataset of 20,000 accident records containing location, time, road, weather, and severity information. We explore patterns in the data, then group locations into approximate map cells to show historical accident hotspots. The dashboard is built with React and Leaflet, while a FastAPI backend supplies filtered statistics and location-based risk information. Separately, we trained a Random Forest to classify an already-recorded accident as minor, major, or fatal. We used older years for training, 2024 for model selection, and January to April 2025 for a held-out evaluation. The model's results are limited, especially for fatal cases, and the dashboard is historical analysis rather than a live accident predictor.”
+"RoadSafe is a road-accident analysis dashboard built around a selected dataset of 20,000 records and 11 columns. We checked the data and used it to create charts about severity, cities, causes, road conditions, weather, and time. The React dashboard gets filtered summaries from a FastAPI backend and displays approximate coordinate hotspots on a Leaflet map. The hotspot index summarizes the severity mix of recorded accidents; it is not live or exposure-adjusted risk. Separately, we trained a Random Forest to classify an accident record as minor, major, or fatal, using road type, weather, traffic density, and hour. We trained on 2022-2023, selected the model using 2024, and evaluated it on January-April 2025. The model reached 35.76% accuracy and 32.99% macro-F1. It identified 33.59% of fatal cases, so it is an experimental result rather than a reliable safety tool. The dataset's source and label-generation rules also need verification." 
 
 ## Suggested speaking split for five people
 
-1. **Problem and aim:** why accident patterns and hotspot summaries are useful.
-2. **Dataset and cleaning:** what the records contain and how the data was checked.
-3. **EDA and hotspot logic:** charts, coordinate cells, severity weights, and score levels.
-4. **Machine learning:** target, input fields, Random Forest, chronological split, and honest results.
-5. **Implementation and demo:** React dashboard, FastAPI, Leaflet map, filters, location lookup, and limitations.
+1. **Problem and aim:** the project goal and what the dashboard summarizes.
+2. **Dataset and preparation:** the 11 fields, quality audit, class distribution, and data-source caveat.
+3. **EDA and map:** charts, approximate coordinate cells, severity index, and why it is not exposure-adjusted risk.
+4. **Machine learning:** target, four predictors, chronological split, results, and fatal-class limitations.
+5. **Implementation and demo:** FastAPI, React, filters, map, and the nearest-hotspot lookup.
 
-## Quick answers for questions
+## Quick answers
 
-**Why Random Forest?** It had the highest macro-F1 among the compared candidate models on the 2024 validation period.
+**Why use macro-F1 as well as accuracy?** Accuracy can favor the majority class. Macro-F1 gives each severity class equal weight. Here the selected model has lower accuracy than the majority baseline but higher macro-F1.
 
-**Why show both accuracy and macro-F1?** Accuracy can look good when the model mostly predicts the majority class. Macro-F1 weighs minor, major, and fatal equally, so it shows class balance more clearly.
+**How well did it identify fatal cases?** It recalled 33.59%: 88 of 262 actual fatal records. It missed the other 174, so this is not adequate for safety decisions.
 
-**Does it predict future accidents?** No. The model classifies severity for an accident record, and the dashboard summarizes historical records.
+**Does RoadSafe predict future accidents?** No. The dashboard summarizes historical records, and the separate model classifies severity for an accident record.
 
-**What would improve it?** Verify and document the data source and label definitions, collect stronger and more representative examples—especially fatal cases—and improve the model before considering any real-world use.
+**Are the hotspot labels real-world risk levels?** No. They are categories derived from the selected data's severity mix in approximate coordinate cells. Traffic exposure and population are not included.
+
+**What would improve the project?** Verify the dataset source and severity-label rules, obtain more representative data, and investigate why the allowed predictors have limited performance before claiming predictive value.

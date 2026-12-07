@@ -9,18 +9,15 @@ import {
 
 import "leaflet/dist/leaflet.css";
 import { API_BASE_URL } from "./api";
+import { syncMapView } from "./mapView";
 
-function MapController({ latitude, longitude }) {
+function MapController({ zones, latitude, longitude, requestId }) {
   const map = useMap();
 
   useEffect(() => {
-    if (
-      Number.isFinite(latitude) &&
-      Number.isFinite(longitude)
-    ) {
-      map.setView([latitude, longitude], 12);
-    }
-  }, [latitude, longitude, map]);
+    // The request ID also changes when a repeat click returns identical coordinates.
+    syncMapView(map, zones, { latitude, longitude });
+  }, [zones, latitude, longitude, requestId, map]);
 
   return null;
 }
@@ -33,8 +30,10 @@ function getRiskColor(level) {
       return "#f97316";
     case "moderate":
       return "#facc15";
-    default:
+    case "low":
       return "#22c55e";
+    default:
+      return "#94a3b8";
   }
 }
 
@@ -74,9 +73,11 @@ function RiskMap({
         }
 
         const data = await response.json();
+        if (controller.signal.aborted) return;
         setZones(Array.isArray(data.zones) ? data.zones : []);
       } catch (err) {
-        if (err.name !== "AbortError") {
+        if (err.name !== "AbortError" && !controller.signal.aborted) {
+          setZones([]);
           setError("Unable to load map zones. Check the backend.");
         }
       } finally {
@@ -113,8 +114,15 @@ function RiskMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
+        <MapController
+          zones={zones}
+          latitude={userLocation?.latitude}
+          longitude={userLocation?.longitude}
+          requestId={userLocation?.requestId}
+        />
+
         {zones.map((zone, index) => {
-          const color = getRiskColor(zone.risk_level);
+          const color = getRiskColor(zone.map_level);
 
           return (
             <CircleMarker
@@ -131,9 +139,13 @@ function RiskMap({
               }}
             >
               <Popup>
-                <strong>{zone.risk_level} Severity Index</strong>
+                <strong>{zone.map_level} Map Severity</strong>
+                <br />
+                Color band relative to all historical cells
                 <br />
                 Severity index: {zone.risk_score}
+                <br />
+                Fixed index band: {zone.risk_level}
                 <br />
                 Accidents: {zone.accident_count}
                 <br />
@@ -170,10 +182,6 @@ function RiskMap({
               </Popup>
             </CircleMarker>
 
-            <MapController
-              latitude={userLocation.latitude}
-              longitude={userLocation.longitude}
-            />
           </>
         )}
       </MapContainer>

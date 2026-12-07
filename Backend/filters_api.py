@@ -100,7 +100,7 @@ def _risk_level(score: float) -> str:
     return "Critical"
 
 
-def _hotspots(df: pd.DataFrame) -> list[dict]:
+def _aggregate_hotspots(df: pd.DataFrame) -> list[dict]:
     """Aggregate approximate 0.1-degree cells using location and severity.
 
     The severity index is the mean class weight (minor=1, major=2, fatal=3),
@@ -130,6 +130,7 @@ def _hotspots(df: pd.DataFrame) -> list[dict]:
         score = average_weight / max(SEVERITY_WEIGHT.values())
         output.append(
             {
+                "city": ", ".join(sorted(group["city"].unique().tolist())),
                 "latitude": float(latitude),
                 "longitude": float(longitude),
                 "accident_count": int(len(group)),
@@ -147,15 +148,59 @@ def _hotspots(df: pd.DataFrame) -> list[dict]:
     return output
 
 
+@lru_cache(maxsize=1)
+def _map_scale() -> dict:
+    """Use one dataset-wide reference so filters never redefine map colors."""
+    baseline = _aggregate_hotspots(_load_data())
+    scores = pd.Series([zone["risk_score"] for zone in baseline], dtype="float64")
+    thresholds = scores.quantile([0.25, 0.5, 0.75]).tolist() if len(scores) else []
+    # A constant or sparse reference cannot support four distinct quartile bands.
+    relative = len(scores) >= 4 and len(set(thresholds)) == 3
+    return {
+        "method": "relative_quartiles" if relative else "fixed_index_bands",
+        "thresholds": thresholds if relative else [0.4, 0.6, 0.8],
+        "reference_zone_count": len(baseline),
+    }
+
+
+def _map_level(score: float, thresholds: list[float]) -> str:
+    for level, upper_bound in zip(["Low", "Moderate", "High"], thresholds):
+        if score < upper_bound:
+            return level
+    return "Critical"
+
+
+def _hotspots(df: pd.DataFrame) -> list[dict]:
+    zones = _aggregate_hotspots(df)
+    thresholds = _map_scale()["thresholds"]
+    for zone in zones:
+        zone["map_level"] = _map_level(zone["risk_score"], thresholds)
+    return zones
+
+
 def _summarize(df: pd.DataFrame) -> tuple[dict, dict]:
     total = int(len(df))
     severity_counts = df["accident_severity"].value_counts()
     minor = int(severity_counts.get("minor", 0))
     major = int(severity_counts.get("major", 0))
     fatal = int(severity_counts.get("fatal", 0))
+    labeled_total = minor + major + fatal
+    weighted_total = sum(
+        int(severity_counts.get(label, 0)) * weight
+        for label, weight in SEVERITY_WEIGHT.items()
+    )
+    # Weight each accident equally, rather than averaging hotspot-cell scores.
+    severity_index = (
+        weighted_total / (labeled_total * max(SEVERITY_WEIGHT.values()))
+        if labeled_total
+        else None
+    )
     hotspots = _hotspots(df)
     risk_counts = pd.Series(
         [zone["risk_level"].lower() for zone in hotspots], dtype="string"
+    ).value_counts()
+    map_counts = pd.Series(
+        [zone["map_level"].lower() for zone in hotspots], dtype="string"
     ).value_counts()
 
     hourly_series = pd.to_numeric(df["hour"], errors="coerce")
@@ -172,10 +217,16 @@ def _summarize(df: pd.DataFrame) -> tuple[dict, dict]:
         "minor_accidents": minor,
         "major_accidents": major,
         "fatal_accidents": fatal,
+        "severity_index": round(severity_index, 3) if severity_index is not None else None,
+        "severity_level": _risk_level(severity_index) if severity_index is not None else None,
         "total_casualties": int(df["casualties"].sum()),
         "total_risk_zones": len(hotspots),
         "risk_levels": {
             level: int(risk_counts.get(level, 0))
+            for level in ["low", "moderate", "high", "critical"]
+        },
+        "map_levels": {
+            level: int(map_counts.get(level, 0))
             for level in ["low", "moderate", "high", "critical"]
         },
     }
@@ -235,6 +286,7 @@ def filtered_dashboard(
         },
         "dataset": DATASET_PATH.name,
         "hotspot_method": "0.1-degree coordinate cells; severity-weighted index",
+        "map_scale": _map_scale(),
     }
 
 
@@ -247,4 +299,9 @@ def filtered_risk_zones(
 ):
     filtered = _apply_filters(_load_data(), city, severity, weather, time_period)
     zones = _hotspots(filtered)
-    return {"status": "success", "count": len(zones), "zones": zones}
+    return {
+        "status": "success",
+        "count": len(zones),
+        "zones": zones,
+        "map_scale": _map_scale(),
+    }
