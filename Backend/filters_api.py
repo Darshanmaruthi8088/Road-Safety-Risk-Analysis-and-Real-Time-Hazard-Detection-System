@@ -6,6 +6,11 @@ from pathlib import Path
 import pandas as pd
 from fastapi import APIRouter, Query
 
+try:
+    from .geography import city_coordinate_mask
+except ImportError:
+    from geography import city_coordinate_mask
+
 router = APIRouter(tags=["Dashboard Filters"])
 
 DATASET_PATH = (
@@ -113,6 +118,7 @@ def _aggregate_hotspots(df: pd.DataFrame) -> list[dict]:
         & zones["longitude"].between(-180, 180)
         & zones["accident_severity"].isin(SEVERITY_WEIGHT)
     ]
+    zones = zones[city_coordinate_mask(zones)]
     if zones.empty:
         return []
 
@@ -128,11 +134,20 @@ def _aggregate_hotspots(df: pd.DataFrame) -> list[dict]:
         weighted_total = int(group["severity_weight"].sum())
         average_weight = weighted_total / len(group)
         score = average_weight / max(SEVERITY_WEIGHT.values())
+        # A recorded point is a safe representative even for concave coastal cells.
+        # A rounded grid center or arithmetic centroid can lie offshore.
+        center_lat = group["latitude"].mean()
+        center_lon = group["longitude"].mean()
+        anchor = group.loc[
+            ((group["latitude"] - center_lat) ** 2 + (group["longitude"] - center_lon) ** 2).idxmin()
+        ]
         output.append(
             {
                 "city": ", ".join(sorted(group["city"].unique().tolist())),
-                "latitude": float(latitude),
-                "longitude": float(longitude),
+                "latitude": float(anchor["latitude"]),
+                "longitude": float(anchor["longitude"]),
+                "cell_latitude": float(latitude),
+                "cell_longitude": float(longitude),
                 "accident_count": int(len(group)),
                 "minor_count": int(counts.get("minor", 0)),
                 "major_count": int(counts.get("major", 0)),
@@ -196,6 +211,7 @@ def _summarize(df: pd.DataFrame) -> tuple[dict, dict]:
         else None
     )
     hotspots = _hotspots(df)
+    mapped_accidents = sum(zone["accident_count"] for zone in hotspots)
     risk_counts = pd.Series(
         [zone["risk_level"].lower() for zone in hotspots], dtype="string"
     ).value_counts()
@@ -221,6 +237,8 @@ def _summarize(df: pd.DataFrame) -> tuple[dict, dict]:
         "severity_level": _risk_level(severity_index) if severity_index is not None else None,
         "total_casualties": int(df["casualties"].sum()),
         "total_risk_zones": len(hotspots),
+        "mapped_accidents": mapped_accidents,
+        "unmapped_accidents": total - mapped_accidents,
         "risk_levels": {
             level: int(risk_counts.get(level, 0))
             for level in ["low", "moderate", "high", "critical"]

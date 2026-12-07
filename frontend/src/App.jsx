@@ -423,6 +423,12 @@ function App() {
                 : mapScale ? "Map colors use fixed severity-index bands." : "Loading map color scale..."}
             </div>
 
+            {!statsLoading && statistics?.unmapped_accidents > 0 && (
+              <p className="map-scale-note">
+                {statistics.unmapped_accidents.toLocaleString()} matching records have invalid or out-of-boundary locations and are excluded from the map. Charts include all matching records.
+              </p>
+            )}
+
             <div className="legend">
 
               <span>

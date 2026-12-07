@@ -154,6 +154,8 @@ function RiskMap({
                 Casualties: {zone.total_casualties}
                 <br />
                 Coordinates: {zone.latitude}, {zone.longitude}
+                <br />
+                Representative recorded point within this cell
               </Popup>
             </CircleMarker>
           );

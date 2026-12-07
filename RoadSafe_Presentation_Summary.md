@@ -49,11 +49,13 @@ For the dashboard map, the backend groups coordinates into approximate **0.1-deg
 | 0.6 to below 0.8 | High |
 | 0.8 or above | Critical |
 
-The map colors use a separate **relative severity scale** to show differences between historical cells. The 25th, 50th, and 75th percentiles of all 166 unfiltered cell indices define the color bands. In the current dataset, these boundaries are 0.5190, 0.5325, and 0.5490: green (Low) is below 0.5190; yellow (Moderate) runs from 0.5190 to below 0.5325; orange (High) runs from 0.5325 to below 0.5490; red (Critical) is 0.5490 or above. Boundary values enter the higher band. Ties can make the four groups different sizes.
+The map colors use a separate **relative severity scale** to show differences between historical cells. The 25th, 50th, and 75th percentiles of all unfiltered, mappable cell indices define the color bands: green (Low), yellow (Moderate), orange (High), and red (Critical). The current reference-cell count and exact thresholds are shown in the map legend. Boundary values enter the higher band. Ties can make the four groups different sizes.
 
 The reference scale stays fixed when city, severity, weather, or time filters change. Marker popups show both the relative map band and the fixed index band. The map summary and Critical Map Cells count follow the map colors; the city severity summary and detected-location summary retain their fixed index labels. A red map cell means higher severity relative to this dataset, not a validated critical danger threshold. The numeric severity indices and accident records are unchanged. If a dataset cannot provide three distinct quartile boundaries, the map falls back to the fixed summary bands.
 
 The index describes the severity mix of recorded accidents in each cell. The map also shows the number of records, severity counts, and casualties. It is **not exposure-adjusted risk**, a probability of a future accident, or live traffic information. The location lookup returns the nearest recorded coordinate cell and its distance; it does not predict danger at the user's precise location.
+
+For Mumbai and Chennai, the map excludes coordinates outside the bundled OpenStreetMap city polygons. Each remaining cell marker uses an actual accepted record nearest its mean location, so rounding the cell center cannot place the marker offshore. Excluded coordinates remain in the CSV and in non-geographic city summaries; the dashboard reports how many matching records were excluded from the map. A point inside an administrative polygon is not proof of a road location, and the boundaries may include inland or administrative water areas. Source relations, license, and retrieval details are recorded in `Data/coastal_city_boundaries_provenance.txt`.
 
 ## Severity-model workflow
 

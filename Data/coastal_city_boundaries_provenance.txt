@@ -1,0 +1,13 @@
+Coastal map validation boundaries
+
+Source: OpenStreetMap contributors, retrieved using Nominatim on 2026-12-07.
+Mumbai: https://www.openstreetmap.org/relation/7888990
+Chennai: https://www.openstreetmap.org/relation/1766358
+Full query URLs and the source license notice are retained in each GeoJSON feature.
+License and attribution: https://www.openstreetmap.org/copyright (ODbL).
+
+These administrative polygons are used as a map validation mask for records labelled Mumbai and Chennai. They do not verify that a retained point lies on a road, and they may include inland water or administrative water areas. Other cities currently retain the project's latitude/longitude validity checks.
+
+Out-of-boundary records are excluded only from geographic hotspots and nearest-cell lookup. The supplied CSV is unchanged, and city-level charts and severity summaries continue to include all matching records. Mapped and unmapped record counts are returned separately.
+
+Hotspot grouping still uses 0.1-degree cells. A marker is placed at a retained source coordinate nearest to its cell's mean location, rather than at a rounded cell center that could be offshore. No road location is invented or snapped into place.
